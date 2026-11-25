@@ -20,7 +20,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     PERCENTAGE,
     EntityCategory,
-    UnitOfEnergy,
     UnitOfLength,
     UnitOfTime,
 )
@@ -501,11 +500,15 @@ class YadeaDailyTracksSensor(YadeaEntity):
 
 
 class YadeaDailyPowerSensor(YadeaEntity):
-    """Latest daily power record (charge / consume)."""
+    """Latest daily power record (charge / consume).
 
-    _attr_device_class = SensorDeviceClass.ENERGY
+    云端 powerCharge/powerConsume 的真实单位是**电池百分比（%）**：
+    龙霆 66% 电量对应 94.5 km 续航（≈0.70%/km），与单日「耗电/里程」比值
+    0.73%/km 吻合；此前误标 kWh（一辆电动车不可能日耗几十度电）。
+    """
+
     _attr_state_class = SensorStateClass.TOTAL
-    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_native_unit_of_measurement = PERCENTAGE
 
     def __init__(self, coordinator, vin: str, bike: dict, kind: str) -> None:
         super().__init__(coordinator, vin, bike, f"daily_power_{kind}")
@@ -527,11 +530,14 @@ class YadeaDailyPowerSensor(YadeaEntity):
 
 
 class YadeaWeeklyPowerSensor(YadeaEntity):
-    """Rolling 7-day charge / consumption sum."""
+    """Rolling 7-day charge / consumption sum.
 
-    _attr_device_class = SensorDeviceClass.ENERGY
+    单位为电池百分比（%）——逐日值见 days 属性（含 charge/consume），
+    仪表盘近 7 天骑行图用 consume 画耗电曲线。
+    """
+
     _attr_state_class = SensorStateClass.TOTAL
-    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_native_unit_of_measurement = PERCENTAGE
 
     def __init__(self, coordinator, vin: str, bike: dict, kind: str) -> None:
         super().__init__(coordinator, vin, bike, f"weekly_power_{kind}")
@@ -556,7 +562,12 @@ class YadeaWeeklyPowerSensor(YadeaEntity):
         records = self._extras.get("power_week") or []
         return {
             "days": [
-                {"date": r.get("recordDate")} for r in reversed(records)
+                {
+                    "date": r.get("recordDate"),
+                    "charge": _to_float(r.get("powerCharge")),
+                    "consume": _to_float(r.get("powerConsume")),
+                }
+                for r in reversed(records)
             ],
         }
 

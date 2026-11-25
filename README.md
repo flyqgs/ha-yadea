@@ -38,7 +38,7 @@
 | 最近一次骑行路线 (last_ride_route) | 起终点地址文本 | `track-ride-detail/lon-lat` |
 | **最后位置** (device_tracker) | 最近一次骑行终点的经纬度 + 地址，可上地图 | `track-ride-detail/lon-lat` |
 | 近 7 天里程明细 (daily_mileage) | 诊断实体，7 天合计 + 逐日属性（含 31 天） | `track-ride/summary` |
-| 昨日用电 / 充电 / 近 7 天用电 / 充电 | kWh | `batt-power-record/statistics/page` |
+| 昨日用电 / 充电 / 近 7 天用电 / 充电 | **电池百分比（%）**——当日/当周耗电（充）电量占满电的百分比；近 7 天实体的 `days` 属性含逐日 `{date, charge, consume}` 值 | `batt-power-record/statistics/page` |
 
 > **轨迹数据归属**：骑行记录按**账号**存储，只有车主账号（`primaryUser=true`）
 > 能查到；家人共享账号查询返回 0 条。想让 HA 拿到轨迹，请用车主账号登录集成。
