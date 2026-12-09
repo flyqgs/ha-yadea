@@ -121,6 +121,43 @@ def _corrected_consume(consume: float | None, km: float | None, rate: float) -> 
     return consume
 
 
+def _cloud_range_trustworthy(
+    extras: dict, options: dict, soc: float | None, cloud: float | None, days: int = 3
+) -> bool:
+    """Whether cloud remMileage has recovered enough to drop the calibration.
+
+    When a bad metering module is replaced, the cloud may start reporting a
+    plausible remMileage again. Correction should then step aside instead of
+    permanently shadowing the real value. Both conditions must hold:
+      1. cloud km/% sits within [0.65, 1.35] x the bike's measured energy rate
+         (white shark 2.58 vs 1.33 -> not trusted; long ting 1.52 vs 1.41 -> ok)
+      2. the most recent `days` power records show no outlier corrections,
+         confirming the new meter has settled.
+    """
+    if soc is None or soc <= 0 or cloud is None or cloud <= 0:
+        return False
+    rate = _energy_rate(extras, options)
+    ratio = cloud / soc
+    if not (rate * 0.65 <= ratio <= rate * 1.35):
+        return False
+    records = extras.get("power_week") or []
+    km_by_date: dict[str, float] = {}
+    for row in (extras.get("track") or {}).get("days") or []:
+        d = row.get("date")
+        km = _to_float(row.get("km"))
+        if d and km is not None:
+            km_by_date[str(d)] = km
+    for row in (records[-days:] if days else records):
+        raw = _to_float(row.get("powerConsume"))
+        if raw is None:
+            continue
+        key = str(row.get("recordDate") or row.get("date") or "")
+        adj = _corrected_consume(raw, km_by_date.get(key), rate)
+        if adj is not None and abs(adj - raw) > 0.05:
+            return False
+    return True
+
+
 class YadeaEntity(CoordinatorEntity[YadeaCoordinator], SensorEntity):
     """Base entity for one Yadea bike."""
 
@@ -234,10 +271,23 @@ class YadeaEstimatedRangeSensor(YadeaEntity):
         return _energy_rate(self._extras, self.coordinator.entry.options)
 
     @property
+    def _use_cloud(self) -> bool:
+        return _cloud_range_trustworthy(
+            self._extras,
+            self.coordinator.entry.options,
+            _to_float(self._current.get("soc1")),
+            _to_float(self._current.get("remMileage")),
+        )
+
+    @property
     def native_value(self) -> float | None:
         soc = _to_float(self._current.get("soc1"))
         if soc is None:
             return None
+        # 云端恢复可信（换线后）时直接透传真值，校正自动退场；
+        # 否则用「电量% × 实测能耗率」重算，绕开虚高的 remMileage。
+        if self._use_cloud:
+            return _to_float(self._current.get("remMileage"))
         return round(soc * self._rate, 1)
 
     @property
@@ -247,6 +297,8 @@ class YadeaEstimatedRangeSensor(YadeaEntity):
             "cloud_range_km": cloud,
             "energy_rate_km_per_pct": self._rate,
             "battery_pct": _to_float(self._current.get("soc1")),
+            # true=云端已恢复可信、本实体直接透传云端值；false=正在校正
+            "using_cloud": self._use_cloud,
         }
 
 

@@ -24,7 +24,7 @@
 |---|---|---|
 | 电量 (battery) | 电池 SOC（%） | 车辆快照 `soc1` |
 | 剩余里程 (range) | km，**云端原值**（部分车型如白鲨虚高，见下方校正实体） | 车辆快照 `remMileage` |
-| **校正后续航** (estimated_range) | km，电量% × 该车自适应能耗率，修正云端虚高；属性含 `cloud_range_km` / `energy_rate_km_per_pct` | 本地计算 |
+| **校正后续航** (estimated_range) | km，电量% × 该车自适应能耗率，修正云端虚高；云端恢复可信时自动透传真值；属性含 `cloud_range_km` / `energy_rate_km_per_pct` / `using_cloud` | 本地计算 / 云端 |
 | 最后上报时间 (last_report) | 云端快照时间 | 快照 `updateTime` |
 | 电池数量 / 物联卡天数 / 到期日 / 车辆信息 | 诊断实体 | 车辆快照 |
 | **今日里程** (today_mileage) | km，附今日分段明细属性 | `track-ride/summary` |
@@ -50,6 +50,10 @@
 > 「电量% × 能耗率」重算；异常耗电日用里程反推（`days.consume_adj`），实体 state 为修正后合计、
 > `raw_total` 保留云端原值。云端原续航见 `range` 实体。其他已知脏数据（单段耗电为负、
 > GPS 抖动碎片段）仍不修正。
+>
+> **自动退场（v2.3.1+）**：更换计量模块/线后，若云端 `remMileage` 恢复正常，校正实体会
+> 自动让位——当「云端 km/% 落在本车实测能耗率 0.65~1.35 倍区间」且「最近 3 天耗电无异常」
+> 时直接透传云端值（属性 `using_cloud=true`），不再永久用本地估算遮蔽真值；换线后无需人工干预。
 
 此外每台车还有一个 **图片实体 (image)**：车辆官方车型图（`imgUrl`）。
 
