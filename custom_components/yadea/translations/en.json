@@ -59,6 +59,9 @@
       "range": {
         "name": "Remaining range"
       },
+      "estimated_range": {
+        "name": "Calibrated range"
+      },
       "last_report": {
         "name": "Last report"
       },

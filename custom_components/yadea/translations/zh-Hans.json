@@ -59,6 +59,9 @@
       "range": {
         "name": "剩余里程"
       },
+      "estimated_range": {
+        "name": "校正后续航"
+      },
       "last_report": {
         "name": "最后上报时间"
       },

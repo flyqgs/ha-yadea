@@ -16,10 +16,12 @@ from .api import YadeaApi, YadeaError
 from .const import (
     CONF_ACCOUNT,
     CONF_AUTO_RELOGIN,
+    CONF_ENERGY_RATE,
     CONF_PASSWORD,
     CONF_SCAN_INTERVAL,
     CONF_TRACK_INTERVAL,
     DEFAULT_AUTO_RELOGIN,
+    DEFAULT_ENERGY_RATE,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_TRACK_INTERVAL,
     DOMAIN,
@@ -43,6 +45,10 @@ OPTIONS_SCHEMA = vol.Schema(
             vol.Coerce(int), vol.Range(min=60, max=3600)
         ),
         vol.Required(CONF_AUTO_RELOGIN, default=DEFAULT_AUTO_RELOGIN): bool,
+        # 能耗率 km/1%电量；留 0 = 按该车历史骑行数据自动标定（推荐）
+        vol.Required(CONF_ENERGY_RATE, default=0.0): vol.All(
+            vol.Coerce(float), vol.Range(min=0, max=10)
+        ),
     }
 )
 

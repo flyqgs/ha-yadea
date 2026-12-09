@@ -23,7 +23,8 @@
 | 实体 | 说明 | 来源 |
 |---|---|---|
 | 电量 (battery) | 电池 SOC（%） | 车辆快照 `soc1` |
-| 剩余里程 (range) | km | 车辆快照 `remMileage` |
+| 剩余里程 (range) | km，**云端原值**（部分车型如白鲨虚高，见下方校正实体） | 车辆快照 `remMileage` |
+| **校正后续航** (estimated_range) | km，电量% × 该车自适应能耗率，修正云端虚高；属性含 `cloud_range_km` / `energy_rate_km_per_pct` | 本地计算 |
 | 最后上报时间 (last_report) | 云端快照时间 | 快照 `updateTime` |
 | 电池数量 / 物联卡天数 / 到期日 / 车辆信息 | 诊断实体 | 车辆快照 |
 | **今日里程** (today_mileage) | km，附今日分段明细属性 | `track-ride/summary` |
@@ -38,12 +39,17 @@
 | 最近一次骑行路线 (last_ride_route) | 起终点地址文本 | `track-ride-detail/lon-lat` |
 | **最后位置** (device_tracker) | 最近一次骑行终点的经纬度 + 地址，可上地图 | `track-ride-detail/lon-lat` |
 | 近 7 天里程明细 (daily_mileage) | 诊断实体，7 天合计 + 逐日属性（含 31 天） | `track-ride/summary` |
-| 昨日用电 / 充电 / 近 7 天用电 / 充电 | **电池百分比（%）**——当日/当周耗电（充）电量占满电的百分比；近 7 天实体的 `days` 属性含逐日 `{date, charge, consume}` 值 | `batt-power-record/statistics/page` |
+| 昨日用电 / 充电 / 近 7 天用电 / 充电 | **电池百分比（%）**——当日/当周耗电（充）电量占满电的百分比；近 7 天实体的 `days` 属性含逐日 `{date, charge, consume, consume_adj}`（`consume_adj` 为按里程反推修正后的耗电，见下方） | `batt-power-record/statistics/page` |
 
 > **轨迹数据归属**：骑行记录按**账号**存储，只有车主账号（`primaryUser=true`）
 > 能查到；家人共享账号查询返回 0 条。想让 HA 拿到轨迹，请用车主账号登录集成。
 >
-> 已知脏数据：云端偶发单段耗电为负、GPS 抖动切出 0.1 km 碎片段，集成不做修正。
+> **云端脏数据校正（v2.3.0+）**：部分车型的 `remMileage` 虚高、`powerConsume` 偶发异常日
+> （如骑 1.4 km 报耗电 14%）。集成按近 7 天正常日「里程/耗电%」的中位数标定该车能耗率
+> （默认约 1.4 km/%，可在集成选项中用 `energy_rate` 手动覆盖，0=自动）。校正后续航用
+> 「电量% × 能耗率」重算；异常耗电日用里程反推（`days.consume_adj`），实体 state 为修正后合计、
+> `raw_total` 保留云端原值。云端原续航见 `range` 实体。其他已知脏数据（单段耗电为负、
+> GPS 抖动碎片段）仍不修正。
 
 此外每台车还有一个 **图片实体 (image)**：车辆官方车型图（`imgUrl`）。
 

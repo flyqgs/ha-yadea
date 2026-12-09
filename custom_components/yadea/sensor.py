@@ -29,7 +29,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 import homeassistant.util.dt as dt_util
 
-from .const import DOMAIN
+from .const import CONF_ENERGY_RATE, DEFAULT_ENERGY_RATE, DOMAIN
 from .coordinator import YadeaCoordinator
 
 LOGGER = logging.getLogger(__package__)
@@ -54,6 +54,71 @@ def _parse_cn_time(value: Any) -> datetime | None:
         return dt
     except ValueError:
         return None
+
+
+def _median(values: list[float]) -> float | None:
+    """Return the median of a list of numbers, or None when empty."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    n = len(ordered)
+    mid = n // 2
+    return ordered[mid] if n % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+
+
+def _energy_rate(extras: dict, options: dict) -> float:
+    """Calibrate km-per-1%-battery for one bike.
+
+    Cloud powerConsume is occasionally corrupt (e.g. 1.4 km ride reporting 14%
+    consumption). We derive a robust rate from this bike's own history: pair each
+    day's km (from track.days) with its consume% (from power_week), keep only
+    plausible days, and take the median km/%. Falls back to the configured value
+    (>0) or DEFAULT_ENERGY_RATE when there are not enough samples.
+    """
+    configured = _to_float(options.get(CONF_ENERGY_RATE)) or 0.0
+    track_days = (extras.get("track") or {}).get("days") or []
+    power_week = extras.get("power_week") or []
+
+    km_by_date: dict[str, float] = {}
+    for row in track_days:
+        d = row.get("date")
+        km = _to_float(row.get("km"))
+        if d and km is not None:
+            km_by_date[str(d)] = km
+
+    ratios: list[float] = []
+    for row in power_week:
+        d = str(row.get("recordDate") or row.get("date") or "")
+        km = km_by_date.get(d)
+        consume = _to_float(row.get("powerConsume"))
+        if km is None or consume is None or consume <= 0 or km < 3:
+            continue
+        ratio = km / consume
+        # Plausible band: 0.5 ~ 2.5 km per 1% battery. Outliers are cloud noise.
+        if 0.5 <= ratio <= 2.5:
+            ratios.append(ratio)
+
+    if len(ratios) >= 3:
+        calibrated = _median(ratios)
+        if calibrated and calibrated > 0:
+            return round(calibrated, 3)
+    return configured if configured > 0 else DEFAULT_ENERGY_RATE
+
+
+def _corrected_consume(consume: float | None, km: float | None, rate: float) -> float | None:
+    """Fix an implausible daily consume% using that day's mileage.
+
+    If the cloud consume deviates from the expected km/rate by more than 2x
+    (either way) and we have a real mileage figure, recompute from mileage.
+    """
+    if consume is None:
+        return None
+    if km is None or km < 1:
+        return consume
+    expected = km / rate
+    if consume > expected * 2 or consume < expected * 0.5:
+        return round(expected, 1)
+    return consume
 
 
 class YadeaEntity(CoordinatorEntity[YadeaCoordinator], SensorEntity):
@@ -145,6 +210,44 @@ class YadeaRangeSensor(YadeaEntity):
     @property
     def native_value(self) -> float | None:
         return _to_float(self._current.get("remMileage"))
+
+
+class YadeaEstimatedRangeSensor(YadeaEntity):
+    """Calibrated remaining range (km).
+
+    云端 remMileage 对部分车型（如白鲨Ⅱ-G）虚高近一倍——它恒定为电量的
+    2.58 km/%，而该车实际骑行能耗约 1.4 km/%。本实体按「电量% × 该车实测
+    能耗率」重算，能耗率由历史骑行数据自适应标定，云端原值仍见 range 实体。
+    """
+
+    _attr_device_class = SensorDeviceClass.DISTANCE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfLength.KILOMETERS
+    _attr_translation_key = "estimated_range"
+    _attr_icon = "mdi:map-marker-distance"
+
+    def __init__(self, coordinator: YadeaCoordinator, vin: str, bike: dict) -> None:
+        super().__init__(coordinator, vin, bike, "estimated_range")
+
+    @property
+    def _rate(self) -> float:
+        return _energy_rate(self._extras, self.coordinator.entry.options)
+
+    @property
+    def native_value(self) -> float | None:
+        soc = _to_float(self._current.get("soc1"))
+        if soc is None:
+            return None
+        return round(soc * self._rate, 1)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        cloud = _to_float(self._current.get("remMileage"))
+        return {
+            "cloud_range_km": cloud,
+            "energy_rate_km_per_pct": self._rate,
+            "battery_pct": _to_float(self._current.get("soc1")),
+        }
 
 
 class YadeaLastReportSensor(YadeaEntity):
@@ -547,28 +650,68 @@ class YadeaWeeklyPowerSensor(YadeaEntity):
         )
 
     @property
+    def _rate(self) -> float:
+        return _energy_rate(self._extras, self.coordinator.entry.options)
+
+    @property
+    def _km_by_date(self) -> dict[str, float]:
+        result: dict[str, float] = {}
+        for row in (self._extras.get("track") or {}).get("days") or []:
+            d = row.get("date")
+            km = _to_float(row.get("km"))
+            if d and km is not None:
+                result[str(d)] = km
+        return result
+
+    def _adjusted(self, r: dict) -> float | None:
+        """Consume% with cloud outliers corrected from the day's mileage."""
+        raw = _to_float(r.get("powerConsume"))
+        if raw is None:
+            return None
+        key = str(r.get("recordDate") or r.get("date") or "")
+        return _corrected_consume(raw, self._km_by_date.get(key), self._rate)
+
+    @property
     def native_value(self) -> float | None:
         records = self._extras.get("power_week") or []
         if not records:
             return None
         key = "powerCharge" if self._kind == "charge" else "powerConsume"
-        total = sum(
-            v for r in records if (v := _to_float(r.get(key))) is not None
-        )
+        if self._kind == "consume":
+            total = sum(v for r in records if (v := self._adjusted(r)) is not None)
+        else:
+            total = sum(
+                v for r in records if (v := _to_float(r.get(key))) is not None
+            )
         return round(total, 2)
 
     @property
     def extra_state_attributes(self) -> dict:
         records = self._extras.get("power_week") or []
-        return {
-            "days": [
+        days = []
+        for r in reversed(records):
+            raw_consume = _to_float(r.get("powerConsume"))
+            adj = self._adjusted(r) if self._kind == "consume" else raw_consume
+            days.append(
                 {
                     "date": r.get("recordDate"),
                     "charge": _to_float(r.get("powerCharge")),
-                    "consume": _to_float(r.get("powerConsume")),
+                    "consume": raw_consume,
+                    # 修正后耗电%（卡片读取此字段；无异常时等于 consume）
+                    "consume_adj": adj,
                 }
-                for r in reversed(records)
-            ],
+            )
+        return {
+            "days": days,
+            "energy_rate_km_per_pct": self._rate,
+            "raw_total": round(
+                sum(
+                    v
+                    for r in records
+                    if (v := _to_float(r.get("powerConsume"))) is not None
+                ),
+                2,
+            ),
         }
 
 
@@ -594,6 +737,7 @@ async def async_setup_entry(
             [
                 YadeaBatterySensor(coordinator, vin, bike),
                 YadeaRangeSensor(coordinator, vin, bike),
+                YadeaEstimatedRangeSensor(coordinator, vin, bike),
                 YadeaLastReportSensor(coordinator, vin, bike),
                 YadeaBatteryCountSensor(coordinator, vin, bike),
                 YadeaIotDaysSensor(coordinator, vin, bike),
